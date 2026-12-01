@@ -281,7 +281,9 @@ class SelfdriveD(CruiseHelper):
       if self.sm['driverMonitoringState'].visionPolicyState.uncertainOffroadAlertPercent >= 100 and not self.dm_uncertain_alerted:
         set_offroad_alert("Offroad_DriverMonitoringUncertain", True)
         self.dm_uncertain_alerted = True
-      self.events_sp.add_from_msg(self.sm['longitudinalPlanSP'].events)
+
+    # 无论是否关闭驾驶员监控（DriverModelEnable），都必须接收 planner 的 SP 事件（前车驶离/绿灯提示音等）
+    self.events_sp.add_from_msg(self.sm['longitudinalPlanSP'].events)
 
     # Add car events, ignore if CAN isn't valid
     if CS.canValid:
