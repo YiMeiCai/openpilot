@@ -28,7 +28,11 @@ ROLL_WARN_TEXT = tr_noop("BRAKE! LEAD CLOSE")
 ROLL_WARN_BLINK_HZ = 3.0
 ROLL_WARN_VREL_MIN = -0.05    # m/s, any real closing rate counts (radar is coarse below 1 km/h)
 ROLL_WARN_VEGO_MIN = 0.12     # m/s, the car has to actually be rolling forward
-ROLL_WARN_HOLD_S = 0.8        # keep flashing through radar dropouts / speed blips
+ROLL_WARN_HOLD_S = 0.8        # keep showing through radar dropouts / speed blips
+ROLL_WARN_BANNER_TOP = 0.085   # banner top edge, fraction of the render area height
+ROLL_WARN_BANNER_MARGIN = 24   # px, keep the banner clear of the screen edges
+ROLL_WARN_FADE_IN_S = 0.12     # banner fade in time
+ROLL_WARN_FADE_OUT_S = 0.22    # banner fade out time
 
 # Values written by the legacy 3-button selector (the param held an index 0/1/2)
 _ROLL_WARN_LEGACY_DIST = (2.0, 3.5, 5.0)
@@ -74,6 +78,8 @@ class ChevronMetrics:
     self._font = gui_app.font(FontWeight.SEMI_BOLD)
     self._roll_warn_hold_until: float = 0.0
     self._roll_warn_log_ts: float = 0.0
+    self._roll_warn_alpha: float = 0.0
+    self._roll_warn_last_ts: float = 0.0
 
   def update_alpha(self, has_lead: bool):
     """Update the alpha value for fade in/out animation"""
@@ -214,58 +220,72 @@ class ChevronMetrics:
     except Exception:
       pass
 
+  def _roll_warn_update_alpha(self, active: bool, now: float) -> float:
+    """Smooth on/off fade so the banner never pops or flickers."""
+    dt = 0.0 if self._roll_warn_last_ts <= 0.0 else float(np.clip(now - self._roll_warn_last_ts, 0.0, 0.2))
+    self._roll_warn_last_ts = now
+    target = 1.0 if active else 0.0
+    if target > self._roll_warn_alpha:
+      self._roll_warn_alpha = min(target, self._roll_warn_alpha + dt / ROLL_WARN_FADE_IN_S)
+    else:
+      self._roll_warn_alpha = max(target, self._roll_warn_alpha - dt / ROLL_WARN_FADE_OUT_S)
+    return self._roll_warn_alpha
+
+  def _draw_roll_warn_banner(self, alpha: float, rect: rl.Rectangle):
+    """Translucent red block pinned to the top of the screen, independent of the lead chevron."""
+    if alpha <= 0.0:
+      return
+
+    text = tr(ROLL_WARN_TEXT)
+    font_size = int(np.clip(rect.width * 0.028, 40.0, 64.0))
+    text_size = measure_text_cached(self._font, text, font_size, 0)
+    pad_x = int(font_size * 0.8)
+    pad_y = int(font_size * 0.40)
+
+    box_w = float(min(rect.width - 2 * ROLL_WARN_BANNER_MARGIN, text_size.x + 2 * pad_x))
+    box_h = float(text_size.y + 2 * pad_y)
+    box_x = (rect.width - box_w) * 0.5
+    box_y = rect.height * ROLL_WARN_BANNER_TOP
+    box = rl.Rectangle(int(box_x), int(box_y), box_w, box_h)
+
+    def _a(scale: float) -> int:
+      return int(np.clip(255 * alpha * scale, 0.0, 255.0))
+
+    # translucent fill + brighter outline, both fading together
+    rl.draw_rectangle_rounded(box, 0.35, 12, rl.Color(150, 15, 15, _a(0.55)))
+    rl.draw_rectangle_rounded_lines_ex(box, 0.35, 12, 3, rl.Color(255, 70, 70, _a(0.75)))
+    rl.draw_text_ex(self._font, text,
+                    rl.Vector2(int(box_x + (box_w - text_size.x) * 0.5), int(box_y + pad_y)),
+                    font_size, 0, rl.Color(255, 255, 255, _a(1.0)))
+
   def _draw_roll_warn(self, lead_data, lead_vehicle, v_ego: float, rect: rl.Rectangle):
-    """Flash a red alert when creeping forward at low speed towards the lead vehicle."""
+    """Pin a translucent warning block to the top of the screen when creeping towards the lead."""
     now = time.monotonic()
 
     thresholds = self._roll_warn_thresholds()
-    if thresholds is None or not lead_data.status:
-      self._roll_warn_hold_until = 0.0
-      return
+    active = False
 
-    dist, vmax = thresholds
-    d_rel = lead_data.dRel
-    v_rel = lead_data.vRel
+    if thresholds is not None and lead_data.status:
+      dist, vmax = thresholds
+      d_rel = lead_data.dRel
+      v_rel = lead_data.vRel
 
-    # Hysteresis: once fired, stay latched so a single noisy radar frame does not kill the alert.
-    holding = now < self._roll_warn_hold_until
-    dist_limit = dist * (1.25 if holding else 1.0)
-    vmax_limit = vmax * (1.3 if holding else 1.0)
+      # Hysteresis: once fired, stay latched so a single noisy radar frame does not kill the alert.
+      holding = now < self._roll_warn_hold_until
+      dist_limit = dist * (1.25 if holding else 1.0)
+      vmax_limit = vmax * (1.3 if holding else 1.0)
 
-    if ROLL_WARN_VEGO_MIN <= v_ego < vmax_limit and d_rel < dist_limit and v_rel < ROLL_WARN_VREL_MIN:
-      self._roll_warn_hold_until = now + ROLL_WARN_HOLD_S
-    elif not holding:
-      self._roll_warn_log(f"idle v_ego={v_ego:.2f} d_rel={d_rel:.2f} v_rel={v_rel:.2f} dist={dist:.1f} vmax={vmax:.2f}")
-      return
-
-    # 3 Hz blink, 50% duty cycle
-    if (now * ROLL_WARN_BLINK_HZ) % 1.0 > 0.5:
-      return
-
-    # Anchor the text above the lead chevron; fall back to screen centre when the projection drops out.
-    if lead_vehicle.chevron and len(lead_vehicle.chevron) >= 2:
-      chevron_x = lead_vehicle.chevron[1][0]
-      chevron_y = lead_vehicle.chevron[1][1]
+      if ROLL_WARN_VEGO_MIN <= v_ego < vmax_limit and d_rel < dist_limit and v_rel < ROLL_WARN_VREL_MIN:
+        self._roll_warn_hold_until = now + ROLL_WARN_HOLD_S
+        active = True
+      elif holding:
+        active = True
+      else:
+        self._roll_warn_log(f"idle v_ego={v_ego:.2f} d_rel={d_rel:.2f} v_rel={v_rel:.2f} dist={dist:.1f} vmax={vmax:.2f}")
     else:
-      chevron_x = rect.width * 0.5
-      chevron_y = rect.height * 0.62
+      self._roll_warn_hold_until = 0.0
 
-    sz = np.clip((25 * 30) / (d_rel / 3 + 30), 15.0, 30.0) * 2.35
-
-    # Text grows as the gap closes.
-    font_size = int(np.interp(d_rel, [0.5, max(dist, 1.0)], [64.0, 40.0]))
-    text = tr(ROLL_WARN_TEXT)
-    text_size = measure_text_cached(self._font, text, font_size, 0)
-
-    margin = 20
-    x = int(np.clip(chevron_x - text_size.x / 2, margin, max(margin, rect.width - text_size.x - margin)))
-    y = int(chevron_y - sz - font_size - margin)
-    if y < margin:
-      y = int(min(rect.height - font_size - margin, chevron_y + sz + 15))
-    y = int(np.clip(y, margin, max(margin, rect.height - font_size - margin)))
-
-    rl.draw_text_ex(self._font, text, rl.Vector2(x + 2, y + 2), font_size, 0, rl.Color(0, 0, 0, 200))
-    rl.draw_text_ex(self._font, text, rl.Vector2(x, y), font_size, 0, rl.Color(255, 40, 40, 255))
+    self._draw_roll_warn_banner(self._roll_warn_update_alpha(active, now), rect)
 
   def draw_lead_status(self, sm, radar_state, rect, lead_vehicles):
     lead_one = radar_state.leadOne
