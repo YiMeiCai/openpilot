@@ -635,8 +635,9 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # and attaching while making sure the device is pointed straight forward and is level.
   # See https://comma.ai/setup for more information
   # BluePilot: an invalid mount angle no longer soft-disables an engaged drive. The alert stays up and
-  # re-engagement is blocked (NO_ENTRY); calibrationd discards an out-of-range cached calibration at
-  # the next start and calibrates from scratch, so the driver doesn't have to reset manually.
+  # re-engagement is blocked (NO_ENTRY). calibrationd discards an out-of-range cached calibration at
+  # the next start, and once openpilot is not engaged (recognized cars only) it drops it and
+  # recalibrates from scratch right away, so the driver doesn't have to restart or reset manually.
   EventName.calibrationInvalid: {
     ET.PERMANENT: calibration_invalid_alert,
     ET.NO_ENTRY: NoEntryAlert("Calibration Invalid: Remount Device & Recalibrate"),
@@ -720,7 +721,10 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   # Every frame from the camera should be processed by the model. If modeld
   # is not processing frames fast enough they have to be dropped. This alert is
-  # thrown when over 20% of frames are dropped.
+  # thrown when the dropped-frame rate stays above MODELD_LAG_DROP_PERC_THRESHOLD
+  # for a sustained period (see selfdrived.py). modelV2.frameDropPerc is a slow
+  # low-pass, so a single short backlog lingers for seconds - gating on the raw
+  # instantaneous value used to soft-disable on a harmless one-off hiccup.
   EventName.modeldLagging: {
     ET.SOFT_DISABLE: soft_disable_alert("Driving Model Lagging"),
     ET.NO_ENTRY: NoEntryAlert("Driving Model Lagging"),

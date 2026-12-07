@@ -39,6 +39,11 @@ class VisualsLayout(Widget):
         tr("Display steering arc on the driving screen when lateral control is enabled."),
         None,
       ),
+      "AngleCompass": (
+        lambda: tr("Compass Angle Display"),
+        tr("Show the compass at the bottom-left and live pitch, yaw, and roll angles at the bottom-right of the driving screen."),
+        None,
+      ),
       "RainbowMode": (
         lambda: tr("Enable Tesla Rainbow Mode"),
         tr("A beautiful rainbow effect on the path the model wants to take. " +
